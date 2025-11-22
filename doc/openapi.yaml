@@ -1,0 +1,1156 @@
+openapi: 3.0.3
+info:
+  title: All Souls Run Server API
+  description: |
+    A FastAPI-based game server for the All Souls Run game engine, featuring step-based 
+    game progression, event tracking, and robust concurrency handling.
+    
+    ## Key Concepts
+    
+    ### Increments
+    Each "advance game" operation creates an increment containing events and tracker snapshots.
+    Increments use a watermark system for acknowledgment and memory management.
+    
+    ### Concurrency
+    The API uses increment continuity checks and processing locks to handle concurrent requests safely.
+    
+    ### Authentication
+    All endpoints except `/auth/*` require JWT bearer token authentication.
+    
+  version: 1.0.0
+  contact:
+    name: API Support
+  license:
+    name: MIT
+
+servers:
+  - url: http://localhost:8000/api/v1
+    description: Development server
+  - url: https://api.allsoulsrun.com/api/v1
+    description: Production server
+
+tags:
+  - name: Authentication
+    description: User registration and login operations
+  - name: Players
+    description: Player account management
+  - name: Games
+    description: Game instance management
+  - name: Gameplay
+    description: Game progression and state operations
+  - name: Health
+    description: Health check and status endpoints
+
+paths:
+  /auth/register:
+    post:
+      tags:
+        - Authentication
+      summary: Register a new player
+      description: Create a new player account with username, email, and password
+      operationId: registerPlayer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            examples:
+              newPlayer:
+                summary: New player registration
+                value:
+                  username: player1
+                  email: player1@example.com
+                  password: securepassword123
+      responses:
+        '201':
+          description: Player successfully registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerResponse'
+              examples:
+                success:
+                  value:
+                    player_id: 123e4567-e89b-12d3-a456-426614174000
+                    username: player1
+                    email: player1@example.com
+                    created_at: '2025-11-22T10:30:00Z'
+                    active_games: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: Username or email already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                duplicate:
+                  value:
+                    detail: Username already registered
+                    error_code: DUPLICATE_USERNAME
+                    timestamp: '2025-11-22T10:30:00Z'
+
+  /auth/login:
+    post:
+      tags:
+        - Authentication
+      summary: Login and obtain JWT token
+      description: Authenticate with username and password to receive a JWT access token
+      operationId: loginPlayer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            examples:
+              login:
+                value:
+                  username: player1
+                  password: securepassword123
+      responses:
+        '200':
+          description: Successfully authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+              examples:
+                success:
+                  value:
+                    access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                    token_type: bearer
+                    expires_in: 3600
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /players/me:
+    get:
+      tags:
+        - Players
+      summary: Get current player information
+      description: Retrieve information about the authenticated player
+      operationId: getCurrentPlayer
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Player information retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /games:
+    post:
+      tags:
+        - Games
+      summary: Create a new game
+      description: Create a new game instance for the authenticated player
+      operationId: createGame
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGameRequest'
+            examples:
+              standard:
+                summary: Standard game
+                value:
+                  game_name: My First Run
+                  step_length: 1.0
+                  max_steps_per_request: 100
+              speedRun:
+                summary: Speed run configuration
+                value:
+                  game_name: Speed Run Challenge
+                  step_length: 0.5
+                  max_steps_per_request: 1000
+      responses:
+        '201':
+          description: Game created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameResponse'
+              examples:
+                success:
+                  value:
+                    game_id: 987fcdeb-51a2-43f1-9876-fedcba987654
+                    player_id: 123e4567-e89b-12d3-a456-426614174000
+                    game_name: My First Run
+                    step_length: 1.0
+                    max_steps_per_request: 100
+                    current_increment: 0
+                    total_steps_executed: 0
+                    status: active
+                    created_at: '2025-11-22T10:35:00Z'
+                    last_played_at: null
+                    current_tracker:
+                      total_points: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    
+    get:
+      tags:
+        - Games
+      summary: List player's games
+      description: Retrieve a list of all games for the authenticated player
+      operationId: listGames
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          description: Filter games by status
+          required: false
+          schema:
+            $ref: '#/components/schemas/GameStatus'
+        - name: limit
+          in: query
+          description: Maximum number of results to return
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          description: Number of results to skip (for pagination)
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Games retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameListResponse'
+              examples:
+                success:
+                  value:
+                    total: 2
+                    games:
+                      - game_id: 987fcdeb-51a2-43f1-9876-fedcba987654
+                        game_name: My First Run
+                        current_increment: 15
+                        status: active
+                        created_at: '2025-11-22T10:35:00Z'
+                        last_played_at: '2025-11-22T11:20:00Z'
+                      - game_id: 111fcdeb-51a2-43f1-9876-fedcba987111
+                        game_name: Speed Run
+                        current_increment: 42
+                        status: active
+                        created_at: '2025-11-21T14:20:00Z'
+                        last_played_at: '2025-11-22T09:15:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /games/{game_id}:
+    get:
+      tags:
+        - Games
+      summary: Get game details
+      description: Retrieve detailed information about a specific game
+      operationId: getGame
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/GameId'
+      responses:
+        '200':
+          description: Game details retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    
+    delete:
+      tags:
+        - Games
+      summary: Delete a game
+      description: Delete (archive) a game instance
+      operationId: deleteGame
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/GameId'
+      responses:
+        '204':
+          description: Game deleted successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /games/{game_id}/advance:
+    post:
+      tags:
+        - Gameplay
+      summary: Advance the game
+      description: |
+        Execute a number of game steps and receive generated events and updated tracker.
+        
+        This is the primary gameplay endpoint. It uses an increment-based watermark system:
+        - Client must provide the last acknowledged increment number in `from_increment`
+        - Server validates continuity before processing
+        - Returns a new increment with events and tracker snapshot
+        - Client acknowledges by using the new increment number in the next request
+        
+        ## Concurrency Handling
+        - Returns 409 Conflict if increment number doesn't match (stale request)
+        - Returns 423 Locked if game is being processed by another request
+        - Supports request deduplication via optional `request_id`
+        
+      operationId: advanceGame
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/GameId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdvanceGameRequest'
+            examples:
+              firstAdvance:
+                summary: First advance (10 steps)
+                value:
+                  steps: 10
+                  from_increment: 0
+              subsequentAdvance:
+                summary: Subsequent advance with request ID
+                value:
+                  steps: 50
+                  from_increment: 5
+                  request_id: req-abc123
+      responses:
+        '200':
+          description: Game advanced successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdvanceGameResponse'
+              examples:
+                withEvents:
+                  summary: Advance with generated events
+                  value:
+                    game_id: 987fcdeb-51a2-43f1-9876-fedcba987654
+                    increment_number: 1
+                    steps_executed: 10
+                    step_length: 1.0
+                    events:
+                      - event_type: points_earned
+                        step_number: 3
+                        data:
+                          points: 5
+                          reason: distance_covered
+                        timestamp: '2025-11-22T11:21:30Z'
+                      - event_type: points_earned
+                        step_number: 7
+                        data:
+                          points: 10
+                          reason: milestone_bonus
+                        timestamp: '2025-11-22T11:21:30Z'
+                    tracker:
+                      total_points: 15
+                    total_steps_executed: 10
+                    timestamp: '2025-11-22T11:21:30Z'
+        '400':
+          description: Invalid request (e.g., steps out of range)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                invalidSteps:
+                  value:
+                    detail: Steps must be between 1 and 100
+                    error_code: INVALID_STEP_COUNT
+                    timestamp: '2025-11-22T11:21:30Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Increment mismatch (stale request)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncrementMismatchError'
+              examples:
+                mismatch:
+                  value:
+                    detail: Increment mismatch. Expected from_increment=16, got 15
+                    current_increment: 16
+                    error_code: INCREMENT_MISMATCH
+                    timestamp: '2025-11-22T11:21:30Z'
+        '423':
+          description: Game is locked (concurrent request in progress)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                locked:
+                  value:
+                    detail: Game is currently being processed by another request. Please retry.
+                    error_code: GAME_LOCKED
+                    timestamp: '2025-11-22T11:21:30Z'
+
+  /games/{game_id}/increments:
+    get:
+      tags:
+        - Gameplay
+      summary: Get historical increments
+      description: |
+        Retrieve unacknowledged increments for recovery purposes.
+        
+        Use this endpoint if the client loses data or needs to resync game state.
+        Returns increments that haven't been explicitly acknowledged yet.
+      operationId: getIncrements
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/GameId'
+        - name: from_increment
+          in: query
+          description: Start from this increment number (inclusive)
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+        - name: limit
+          in: query
+          description: Maximum number of increments to return
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 10
+      responses:
+        '200':
+          description: Increments retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncrementListResponse'
+              examples:
+                recovery:
+                  value:
+                    game_id: 987fcdeb-51a2-43f1-9876-fedcba987654
+                    current_increment: 16
+                    increments:
+                      - increment_number: 14
+                        steps_executed: 5
+                        events:
+                          - event_type: points_earned
+                            step_number: 71
+                            data:
+                              points: 3
+                            timestamp: '2025-11-22T11:15:00Z'
+                        tracker:
+                          total_points: 1500
+                        timestamp: '2025-11-22T11:15:00Z'
+                      - increment_number: 15
+                        steps_executed: 10
+                        events: []
+                        tracker:
+                          total_points: 1500
+                        timestamp: '2025-11-22T11:20:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /games/{game_id}/acknowledge:
+    post:
+      tags:
+        - Gameplay
+      summary: Acknowledge increments
+      description: |
+        Explicitly acknowledge receipt of increments up to a certain number.
+        
+        This is an alternative to implicit acknowledgment via `from_increment` in the advance endpoint.
+        The server will delete all increments up to (but not including) the specified number.
+      operationId: acknowledgeIncrements
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/GameId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcknowledgeRequest'
+            examples:
+              ack:
+                value:
+                  up_to_increment: 15
+      responses:
+        '200':
+          description: Increments acknowledged successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AcknowledgeResponse'
+              examples:
+                success:
+                  value:
+                    acknowledged: 15
+                    increments_deleted: 15
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /health:
+    get:
+      tags:
+        - Health
+      summary: Health check
+      description: Check if the API is running (no authentication required)
+      operationId: healthCheck
+      responses:
+        '200':
+          description: API is healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              examples:
+                healthy:
+                  value:
+                    status: healthy
+                    version: 1.0.0
+                    timestamp: '2025-11-22T11:25:00Z'
+
+  /status:
+    get:
+      tags:
+        - Health
+      summary: Server status
+      description: Get server statistics (requires authentication)
+      operationId: serverStatus
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Server status retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              examples:
+                status:
+                  value:
+                    active_games: 42
+                    total_players: 15
+                    server_uptime_seconds: 86400
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT token obtained from /auth/login
+
+  parameters:
+    GameId:
+      name: game_id
+      in: path
+      description: Unique identifier of the game
+      required: true
+      schema:
+        type: string
+        format: uuid
+      example: 987fcdeb-51a2-43f1-9876-fedcba987654
+
+  schemas:
+    # Enums
+    GameStatus:
+      type: string
+      enum:
+        - active
+        - paused
+        - completed
+        - archived
+      description: Current status of the game
+
+    # Request Schemas
+    RegisterRequest:
+      type: object
+      required:
+        - username
+        - email
+        - password
+      properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 50
+          description: Unique username for the player
+          example: player1
+        email:
+          type: string
+          format: email
+          description: Player's email address
+          example: player1@example.com
+        password:
+          type: string
+          minLength: 8
+          format: password
+          description: Account password (min 8 characters)
+          example: securepassword123
+
+    LoginRequest:
+      type: object
+      required:
+        - username
+        - password
+      properties:
+        username:
+          type: string
+          description: Player's username
+          example: player1
+        password:
+          type: string
+          format: password
+          description: Player's password
+          example: securepassword123
+
+    CreateGameRequest:
+      type: object
+      required:
+        - game_name
+      properties:
+        game_name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Name for the game instance
+          example: My First Run
+        step_length:
+          type: number
+          format: float
+          minimum: 0.0
+          exclusiveMinimum: true
+          default: 1.0
+          description: Length of each game step (game-specific unit)
+          example: 1.0
+        max_steps_per_request:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 100
+          description: Maximum number of steps allowed per advance request
+          example: 100
+
+    AdvanceGameRequest:
+      type: object
+      required:
+        - steps
+        - from_increment
+      properties:
+        steps:
+          type: integer
+          minimum: 1
+          description: Number of steps to execute
+          example: 10
+        from_increment:
+          type: integer
+          minimum: 0
+          description: Last increment number acknowledged by client (watermark)
+          example: 5
+        request_id:
+          type: string
+          description: Optional client-generated ID for request deduplication
+          example: req-abc123-def456
+
+    AcknowledgeRequest:
+      type: object
+      required:
+        - up_to_increment
+      properties:
+        up_to_increment:
+          type: integer
+          minimum: 0
+          description: Acknowledge all increments up to (and including) this number
+          example: 15
+
+    # Response Schemas
+    AuthResponse:
+      type: object
+      required:
+        - access_token
+        - token_type
+        - expires_in
+      properties:
+        access_token:
+          type: string
+          description: JWT access token
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        token_type:
+          type: string
+          description: Token type (always "bearer")
+          example: bearer
+        expires_in:
+          type: integer
+          description: Token expiration time in seconds
+          example: 3600
+
+    PlayerResponse:
+      type: object
+      required:
+        - player_id
+        - username
+        - email
+        - created_at
+        - active_games
+      properties:
+        player_id:
+          type: string
+          format: uuid
+          description: Unique identifier for the player
+          example: 123e4567-e89b-12d3-a456-426614174000
+        username:
+          type: string
+          description: Player's username
+          example: player1
+        email:
+          type: string
+          format: email
+          description: Player's email address
+          example: player1@example.com
+        created_at:
+          type: string
+          format: date-time
+          description: Account creation timestamp
+          example: '2025-11-22T10:30:00Z'
+        active_games:
+          type: integer
+          description: Number of active games for this player
+          example: 3
+
+    TrackerResponse:
+      type: object
+      required:
+        - total_points
+      properties:
+        total_points:
+          type: integer
+          description: Cumulative points earned in the game
+          example: 1523
+
+    EventResponse:
+      type: object
+      required:
+        - event_type
+        - step_number
+        - data
+        - timestamp
+      properties:
+        event_type:
+          type: string
+          description: Type of event that occurred
+          example: points_earned
+        step_number:
+          type: integer
+          description: Absolute step number when this event occurred
+          example: 524
+        data:
+          type: object
+          additionalProperties: true
+          description: Event-specific payload (flexible structure)
+          example:
+            points: 5
+            reason: distance_covered
+        timestamp:
+          type: string
+          format: date-time
+          description: When the event occurred
+          example: '2025-11-22T11:21:30Z'
+
+    GameResponse:
+      type: object
+      required:
+        - game_id
+        - player_id
+        - game_name
+        - step_length
+        - max_steps_per_request
+        - current_increment
+        - total_steps_executed
+        - status
+        - created_at
+        - current_tracker
+      properties:
+        game_id:
+          type: string
+          format: uuid
+          description: Unique identifier for the game
+          example: 987fcdeb-51a2-43f1-9876-fedcba987654
+        player_id:
+          type: string
+          format: uuid
+          description: Owner of the game
+          example: 123e4567-e89b-12d3-a456-426614174000
+        game_name:
+          type: string
+          description: Player-assigned name for the game
+          example: My First Run
+        step_length:
+          type: number
+          format: float
+          description: Length of each step
+          example: 1.0
+        max_steps_per_request:
+          type: integer
+          description: Maximum steps allowed in a single advance request
+          example: 100
+        current_increment:
+          type: integer
+          description: Current increment number (watermark)
+          example: 15
+        total_steps_executed:
+          type: integer
+          description: Total number of steps executed across all increments
+          example: 523
+        status:
+          $ref: '#/components/schemas/GameStatus'
+        created_at:
+          type: string
+          format: date-time
+          description: Game creation timestamp
+          example: '2025-11-22T10:35:00Z'
+        last_played_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Last time the game was advanced
+          example: '2025-11-22T11:20:00Z'
+        current_tracker:
+          $ref: '#/components/schemas/TrackerResponse'
+
+    AdvanceGameResponse:
+      type: object
+      required:
+        - game_id
+        - increment_number
+        - steps_executed
+        - step_length
+        - events
+        - tracker
+        - total_steps_executed
+        - timestamp
+      properties:
+        game_id:
+          type: string
+          format: uuid
+          description: Game identifier
+          example: 987fcdeb-51a2-43f1-9876-fedcba987654
+        increment_number:
+          type: integer
+          description: New increment number for this advance operation
+          example: 16
+        steps_executed:
+          type: integer
+          description: Number of steps executed in this increment
+          example: 10
+        step_length:
+          type: number
+          format: float
+          description: Step length used for this increment
+          example: 1.0
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/EventResponse'
+          description: Events generated during step execution
+        tracker:
+          $ref: '#/components/schemas/TrackerResponse'
+          description: Updated tracker state after this increment
+        total_steps_executed:
+          type: integer
+          description: Cumulative total steps up to and including this increment
+          example: 533
+        timestamp:
+          type: string
+          format: date-time
+          description: When this increment was created
+          example: '2025-11-22T11:21:30Z'
+
+    IncrementResponse:
+      type: object
+      required:
+        - increment_number
+        - steps_executed
+        - events
+        - tracker
+        - timestamp
+      properties:
+        increment_number:
+          type: integer
+          description: Increment number
+          example: 14
+        steps_executed:
+          type: integer
+          description: Steps executed in this increment
+          example: 5
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/EventResponse'
+        tracker:
+          $ref: '#/components/schemas/TrackerResponse'
+        timestamp:
+          type: string
+          format: date-time
+          example: '2025-11-22T11:15:00Z'
+
+    IncrementListResponse:
+      type: object
+      required:
+        - game_id
+        - current_increment
+        - increments
+      properties:
+        game_id:
+          type: string
+          format: uuid
+          example: 987fcdeb-51a2-43f1-9876-fedcba987654
+        current_increment:
+          type: integer
+          description: Current increment number of the game
+          example: 16
+        increments:
+          type: array
+          items:
+            $ref: '#/components/schemas/IncrementResponse'
+          description: List of unacknowledged increments
+
+    GameSummary:
+      type: object
+      required:
+        - game_id
+        - game_name
+        - current_increment
+        - status
+        - created_at
+      properties:
+        game_id:
+          type: string
+          format: uuid
+          example: 987fcdeb-51a2-43f1-9876-fedcba987654
+        game_name:
+          type: string
+          example: My First Run
+        current_increment:
+          type: integer
+          example: 15
+        status:
+          $ref: '#/components/schemas/GameStatus'
+        created_at:
+          type: string
+          format: date-time
+          example: '2025-11-22T10:35:00Z'
+        last_played_at:
+          type: string
+          format: date-time
+          nullable: true
+          example: '2025-11-22T11:20:00Z'
+
+    GameListResponse:
+      type: object
+      required:
+        - total
+        - games
+      properties:
+        total:
+          type: integer
+          description: Total number of games matching the query
+          example: 3
+        games:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameSummary'
+
+    AcknowledgeResponse:
+      type: object
+      required:
+        - acknowledged
+        - increments_deleted
+      properties:
+        acknowledged:
+          type: integer
+          description: Increment number acknowledged
+          example: 15
+        increments_deleted:
+          type: integer
+          description: Number of increments deleted from storage
+          example: 15
+
+    HealthResponse:
+      type: object
+      required:
+        - status
+        - version
+        - timestamp
+      properties:
+        status:
+          type: string
+          example: healthy
+        version:
+          type: string
+          example: 1.0.0
+        timestamp:
+          type: string
+          format: date-time
+          example: '2025-11-22T11:25:00Z'
+
+    StatusResponse:
+      type: object
+      required:
+        - active_games
+        - total_players
+        - server_uptime_seconds
+      properties:
+        active_games:
+          type: integer
+          description: Number of currently active games
+          example: 42
+        total_players:
+          type: integer
+          description: Total number of registered players
+          example: 15
+        server_uptime_seconds:
+          type: integer
+          description: Server uptime in seconds
+          example: 86400
+
+    # Error Schemas
+    ErrorResponse:
+      type: object
+      required:
+        - detail
+      properties:
+        detail:
+          type: string
+          description: Human-readable error message
+          example: An error occurred
+        error_code:
+          type: string
+          description: Machine-readable error code
+          example: UNKNOWN_ERROR
+        timestamp:
+          type: string
+          format: date-time
+          example: '2025-11-22T11:25:00Z'
+
+    IncrementMismatchError:
+      type: object
+      required:
+        - detail
+        - current_increment
+      properties:
+        detail:
+          type: string
+          description: Human-readable error message
+          example: Increment mismatch. Expected from_increment=16, got 15
+        current_increment:
+          type: integer
+          description: Current increment number of the game
+          example: 16
+        error_code:
+          type: string
+          example: INCREMENT_MISMATCH
+        timestamp:
+          type: string
+          format: date-time
+          example: '2025-11-22T11:25:00Z'
+
+  responses:
+    BadRequest:
+      description: Bad request - invalid input data
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            validation:
+              value:
+                detail: Validation error
+                error_code: VALIDATION_ERROR
+                timestamp: '2025-11-22T11:25:00Z'
+
+    Unauthorized:
+      description: Unauthorized - missing or invalid authentication
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            noToken:
+              value:
+                detail: Invalid authentication credentials
+                error_code: UNAUTHORIZED
+                timestamp: '2025-11-22T11:25:00Z'
+
+    Forbidden:
+      description: Forbidden - authenticated but not authorized for this resource
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            notOwner:
+              value:
+                detail: Not authorized to access this resource
+                error_code: FORBIDDEN
+                timestamp: '2025-11-22T11:25:00Z'
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            gameNotFound:
+              value:
+                detail: Game not found
+                error_code: NOT_FOUND
+                timestamp: '2025-11-22T11:25:00Z'
